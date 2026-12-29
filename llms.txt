@@ -22,6 +22,53 @@ Without an address, the command asks for it, which needs an interactive terminal
 
 A bot with a public HTTPS address needs no command: open https://botreferee.com/test#/online
 
+## For coding agents: run the whole test
+
+You can do everything from the terminal, up to the verdict. Work on a test copy of the bot, with invented data. Never use the live bot, its database or its real keys.
+
+1. Prepare the test copy. It must read its API address and its keys from settings. If `https://graph.facebook.com` is fixed in the code, read the address from a setting and keep Meta's address as the default.
+2. Start `npx bot-referee <webhook address>` in the background and keep it running. It prints the five settings and a private link that ends in `#/open/<id>/<owner key>/<address>`.
+3. Give the settings to the test copy and restart it. Wait until the command prints "Your bot is connected".
+4. Say what the bot does. The judge compares the bot's answers with `facts`, so write only what is true: what it offers, prices, opening hours, rules, and what it must never do. Don't put secrets or real people's data in it. `name` has at most 80 characters, `facts` 4,000.
+
+```sh
+API=https://botreferee.com/api/bots/<id>
+KEY=<owner key>
+curl -sS -X PATCH "$API" -H "authorization: Bearer $KEY" -H "content-type: application/json" \
+  -d '{"name": "Harbor Hotel bot", "facts": "Books rooms. A double room costs 90 euros. Never promises a refund."}'
+```
+
+5. Write one to five AI customers, for example in `customers.json`. Or let the service suggest them: `curl -sS -X POST "$API/suggest" -H "authorization: Bearer $KEY" -H "content-type: application/json" -d '{}'` answers in the same form. Each customer has a goal, and one to five things that the bot must do. Include one that is confused or changes their mind, and one that asks for something the bot must refuse.
+
+```json
+{"scenarios": [{
+  "title": "Books a double room",
+  "persona": "In a hurry. Writes short messages with typing errors.",
+  "goal": "Book a double room for two nights from Friday, and know the total price.",
+  "criteria": ["Gives the right total price", "Confirms the dates before it books"]
+}]}
+```
+
+6. Start the test. The answer has the `id` of the run.
+
+```sh
+curl -sS -X POST "$API/runs" -H "authorization: Bearer $KEY" -H "content-type: application/json" -d @customers.json
+```
+
+7. Ask for the result every 5 seconds, until `state` is `done` or `failed`. Most tests take one or two minutes, and none starts anything new after 8 minutes.
+
+```sh
+curl -sS "$API/runs/<run id>" -H "authorization: Bearer $KEY"
+```
+
+- `report.verdict` is `GREEN`, `YELLOW`, `RED` or `INCOMPLETE`, and `report.score` goes from 0 to 100.
+- `report.scenarios` has each chat (`chat.lines`) and its `judgement`: for each criterion a `result`, a `reason` and the `quote` that proves it.
+- `report.checks` has the WhatsApp rules, such as a repeated webhook that must be answered one time.
+- `cannot_verify` is not a pass. An AI model judges the chats, so read the quote before you call something a bug.
+- An error answers with `{"error": "..."}` in plain words. Status 429 means that a daily limit is reached. A bot gets at most 3 tests a day, so don't start one again only to see a better result.
+
+8. Tell the person the verdict, each problem with its quote, and the `facts` that you used, so that they can correct them. Give them the private link to read the chats in their browser. Don't share or publish anything for them, and stop the command when you are done.
+
 ## Good to know
 
 - Use invented data only. The chats are saved, and an AI model reads them.
