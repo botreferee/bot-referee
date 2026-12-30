@@ -147,6 +147,44 @@ test("a server that gives a strange key is refused, and a broken key file is rep
   }
 });
 
+test("a test copy with a public address is set up directly, and the command ends", async () => {
+  const made: Json[] = [];
+  let tries = 0;
+  const site = await listen(createServer(async (req, res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    made.push({ method: req.method, url: req.url, key: req.headers.authorization, body: JSON.parse(body || "{}") });
+    res.setHeader("content-type", "application/json");
+    // The service can say no at first, for example while the new settings are on their way to all servers of the bot.
+    if (req.url!.endsWith("/connect") && ++tries === 1) { res.statusCode = 422; return void res.end('{"error":"Not yet."}'); }
+    res.end(JSON.stringify({ ownerKey: "a".repeat(32) }));
+  }));
+  const home = mkdtempSync(join(tmpdir(), "referee-"));
+  cleanup.push(() => { rmSync(home, { recursive: true }); });
+  // The bot at the public address: it answers a token that starts as ours do. Everything else goes to the network.
+  writeFileSync(join(home, "net.mjs"), `const real = fetch; const wait = setTimeout; globalThis.setTimeout = (f, ms, ...a) => wait(f, Math.min(ms, 50), ...a);
+    globalThis.fetch = async (url, init) => { const u = new URL(url); if (u.hostname !== "bot.example.com") return real(url, init); return new Response(u.searchParams.get("hub.verify_token").startsWith("referee_verify_") ? u.searchParams.get("hub.challenge") : "no"); };`);
+  const run = async (...args: string[]) => {
+    const child = spawn(process.execPath, ["--import", join(home, "net.mjs"), "bot-referee.js", "https://bot.example.com/webhook", "--service", `http://127.0.0.1:${site}`, ...args], { env: { ...process.env, HOME: home }, stdio: ["ignore", "pipe", "pipe"] });
+    cleanup.push(() => { child.kill(); });
+    let text = "";
+    for (const out of [child.stdout, child.stderr]) out.on("data", (part) => { text += part; });
+    const ended = new Promise<number | null>((done) => { child.on("close", done); });
+    return { child, ended, text: () => text };
+  };
+  const first = await run();
+  assert.equal(await first.ended, 0, first.text());
+  const { id } = made[0].body.values;
+  assert.deepEqual([made[0].body.webhookUrl, made[0].body.local], ["https://bot.example.com/webhook", undefined]);
+  assert.match(first.text(), new RegExp(`WHATSAPP_API_URL=http://127\\.0\\.0\\.1:${site}/g/${id}\n`));
+  assert.match(first.text(), /Not yet\.[^]*connected/);
+  assert.deepEqual(made.slice(1).map((m) => [m.method, m.url, m.key]), Array(2).fill(["POST", `/api/bots/${id}/connect`, `Bearer ${"a".repeat(32)}`]));
+  // --local reaches the same address through this computer, with new keys.
+  const local = await run("--local", "--port", "4987");
+  await until(() => /WHATSAPP_API_URL=http:\/\/localhost/.test(local.text()) || local.child.exitCode !== null, "the local settings");
+  assert.equal(made.findLast((m) => m.url === "/api/bots").body.local, true, local.text());
+});
+
 test("a bot that still calls Meta gets a hint after the test", async () => {
   const c = await start();
   await c.hello();

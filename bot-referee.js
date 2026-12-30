@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Connects a bot on this computer to Bot Referee. Nothing here becomes public: this program connects out,
-// receives the test's webhooks, and gives them to the one address that you name. It has no dependencies.
+// Connects a bot to Bot Referee. For a bot on this computer, nothing becomes public: this program connects out,
+// receives the test's webhooks, and gives them to the one address that you name. A test copy with a public https
+// address gets its webhooks from Bot Referee directly, so this program only sets it up. It has no dependencies.
 
 import { randomBytes, randomInt } from "node:crypto";
 import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -10,15 +11,17 @@ import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 
-const HELP = `Connects a bot on this computer to Bot Referee.
+const HELP = `Connects a test copy of your bot to Bot Referee.
 
   npx bot-referee
   npx bot-referee http://localhost:3000/webhook
+  npx bot-referee https://test-bot.example.com/webhook
 
 Options
   --new               New test keys, and an empty test
   --delete            Deletes all tests of this computer, with their chats and results
   --port <number>     The local API address, for a bot that accepts only localhost (4010)
+  --local             Reach the bot from this computer, also at an https address
   --service <address> A different Bot Referee, for its own development
 `;
 const NORMAL = "http://localhost:3000/webhook";
@@ -32,7 +35,7 @@ const time = () => new Date().toLocaleTimeString(undefined, { hour12: false });
 
 let args;
 try {
-  args = parseArgs({ allowPositionals: true, options: { new: { type: "boolean" }, delete: { type: "boolean" }, port: { type: "string", default: "4010" }, service: { type: "string", default: "https://botreferee.com" }, help: { type: "boolean", short: "h" } } });
+  args = parseArgs({ allowPositionals: true, options: { new: { type: "boolean" }, local: { type: "boolean" }, delete: { type: "boolean" }, port: { type: "string", default: "4010" }, service: { type: "string", default: "https://botreferee.com" }, help: { type: "boolean", short: "h" } } });
 } catch (error) { stop(`${error.message}\n\n${HELP}`); }
 const { values: options, positionals } = args;
 if (options.help) { console.log(HELP); process.exit(0); }
@@ -73,7 +76,8 @@ if (!target) {
   const normal = typeof saved.last === "string" ? clean(saved.last) : NORMAL;
   const ask = createInterface({ input: process.stdin, output: process.stdout });
   ask.on("SIGINT", () => process.exit(130));
-  target = (await ask.question(`Where does your bot get its webhooks? (${normal}) `)).trim() || normal;
+  console.log("Where does the test copy of your bot get its webhooks?\nGive its address on this computer, or its public https address if it has one.\n");
+  target = (await ask.question(`Address (${normal}): `)).trim() || normal;
   ask.close();
   console.log("");
 }
@@ -81,6 +85,17 @@ let webhook;
 try { webhook = new URL(target); } catch { /* The next line says it. */ }
 if (!webhook || !/^https?:$/.test(webhook.protocol)) stop(`"${target}" is not a full address. It looks like ${NORMAL}.`);
 if (webhook.username || webhook.password) stop("Give the address without a user name and password.");
+/** A public address, by the same rules as the service. Then the bot needs no connection through this computer. */
+const host = webhook.hostname.replace(/\.$/, "");
+const online = !options.local && webhook.protocol === "https:" && !webhook.port && host.includes(".") && !/^[\d.]+$/.test(host) && !/\.(localhost|local|internal|intranet|lan|home|corp|arpa|onion)$/.test(host);
+if (online && process.stdin.isTTY) {
+  const ask = createInterface({ input: process.stdin, output: process.stdout });
+  ask.on("SIGINT", () => process.exit(130));
+  const sure = await ask.question("Is this a test copy, and not the bot that your customers use? With the test settings, a bot can't answer on WhatsApp. (y/n) ");
+  ask.close();
+  if (!/^y(es)?$/i.test(sure.trim())) stop("Then make a test copy first, with invented data. It can run on this computer.");
+  console.log("");
+}
 
 async function ask(method, path, ownerKey, body) {
   let res;
@@ -104,7 +119,8 @@ async function deleteTests() {
   process.exit(0);
 }
 const name = `${service} ${webhook.href}`;
-let test = !options.new && isTest(saved[name]) ? saved[name] : null;
+// A test of the other kind at the same address needs new keys, because the service reaches the bot in a different way.
+let test = !options.new && isTest(saved[name]) && Boolean(saved[name].online) === online ? saved[name] : null;
 if (test && !(await ask("GET", `/${test.id}`, test.ownerKey))) {
   console.log("Your last test was deleted, so these are new keys.\n");
   test = null;
@@ -112,8 +128,8 @@ if (test && !(await ask("GET", `/${test.id}`, test.ownerKey))) {
 if (!test) {
   const hex = (bytes) => randomBytes(bytes).toString("hex");
   const values = { id: hex(16), phoneNumberId: String(randomInt(1e14, 2e14)), accessToken: `referee_token_${hex(16)}`, appSecret: hex(16), verifyToken: `referee_verify_${hex(8)}` };
-  const made = (await ask("POST", "", null, { local: true, values })) ?? {};
-  test = { ...values, ownerKey: made.ownerKey };
+  const made = (await ask("POST", "", null, online ? { webhookUrl: webhook.href, values } : { local: true, values })) ?? {};
+  test = { ...values, ownerKey: made.ownerKey, ...(online ? { online } : {}) };
   if (!isTest(test)) stop(`${service} is not Bot Referee.`);
 }
 // After --new, the earlier test keeps its place in the file, so that --delete finds it.
@@ -277,7 +293,41 @@ const local = createServer(async (req, res) => {
 });
 local.on("error", (error) => stop(["EADDRINUSE", "EACCES"].includes(error.code)
   ? `Port ${port} is in use, perhaps by another window of this command. Close it, or add --port ${port === 4011 ? 4012 : 4011}.` : error.message));
-local.listen(port, "127.0.0.1", () => {
+/** A bot with a public address. Bot Referee asks it for the challenge itself, after it answered us. */
+async function setUpOnline() {
+  console.log(`1. Give your test copy these settings, and start it again. The keys are made up for this test.
+   Your bot can have other names for them. Check that the copy has no real keys and no real data.
+   We save the chats, and an AI model reads them.
+
+WHATSAPP_API_URL=${api}
+WHATSAPP_PHONE_NUMBER_ID=${test.phoneNumberId}
+WHATSAPP_ACCESS_TOKEN=${test.accessToken}
+WHATSAPP_APP_SECRET=${test.appSecret}
+WHATSAPP_VERIFY_TOKEN=${test.verifyToken}
+
+   Your bot must call WHATSAPP_API_URL in place of https://graph.facebook.com.
+
+2. Open this in your browser. It is only for you:
+
+${pageUrl}
+`);
+  for (let ms = 5000; ; ms = Math.min(60_000, ms * 2)) {
+    await waitForBot(() => true);
+    const res = await fetch(`${service}/api/bots/${id}/connect`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${test.ownerKey}` }, body: "{}", signal: AbortSignal.timeout(30_000) }).catch(() => null);
+    if (res?.ok) break;
+    const why = clean((await res?.json().catch(() => null))?.error);
+    // 422: the bot did not pass yet. After anything else that the service refuses, waiting changes nothing.
+    if (res && res.status !== 422 && res.status < 500) stop(why || `Bot Referee answered with status ${res.status}.`);
+    say(why || "No connection to Bot Referee. I keep trying.");
+    await pause(ms);
+  }
+  console.log("✓ Your bot is connected. Go on in the browser. This window is not needed any more.\n");
+  process.exit(0);
+}
+
+const pageUrl = `${service}/test#/open/${id}/${test.ownerKey}/${encodeURIComponent(webhook.href)}`;
+if (online) void setUpOnline();
+else local.listen(port, "127.0.0.1", () => {
   console.log(`1. Give your test bot these settings, and restart it. The keys are made up for this test.
    Your bot can have other names for them.
    Use invented data only: we save the chats, and an AI model reads them.
@@ -294,7 +344,7 @@ WHATSAPP_VERIFY_TOKEN=${test.verifyToken}
 
 2. Open this in your browser. It is only for you:
 
-${service}/test#/open/${id}/${test.ownerKey}/${encodeURIComponent(webhook.href)}
+${pageUrl}
 `);
   connect();
 });

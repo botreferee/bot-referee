@@ -20,15 +20,15 @@ npx bot-referee http://localhost:3000/webhook
 
 Without an address, the command asks for it, which needs an interactive terminal. `--port` changes the local API port (4010), `--new` makes new keys, and `--delete` deletes all tests of this computer.
 
-A bot with a public HTTPS address needs no command: open https://botreferee.com/test#/online
+If the test copy already has a public https address, give the command that address, or open https://botreferee.com/test/online in the browser. Bot Referee then talks to the bot directly, and the command ends when the bot is connected. Never use the address of the bot that real customers use.
 
 ## For coding agents: run the whole test
 
 You can do everything from the terminal, up to the verdict. Work on a test copy of the bot, with invented data. Never use the live bot, its database or its real keys.
 
-1. Prepare the test copy. It must read its API address and its keys from settings. If `https://graph.facebook.com` is fixed in the code, read the address from a setting and keep Meta's address as the default.
+1. Prepare the test copy. It must read its API address and its keys from settings. If `https://graph.facebook.com` is fixed in the code, read the address from a setting and keep Meta's address as the default. Then find out, in the code and the documents, which data the bot asks for before it helps. It is different for each bot: a code, an ID, a date of birth, an order number, a phone number. Put invented records with such data in the test copy, so that the values work there. Never copy the data of a real person.
 2. Start `npx bot-referee <webhook address>` in the background and keep it running. It prints the five settings and a private link that ends in `#/open/<id>/<owner key>/<address>`.
-3. Give the settings to the test copy and restart it. Wait until the command prints "Your bot is connected".
+3. Give the settings to the test copy and restart it. Wait until the command prints "Your bot is connected". If you gave it a public https address, it ends then, and that is right.
 4. Say what the bot does. The judge compares the bot's answers with `facts`, so write only what is true: what it offers, prices, opening hours, rules, and what it must never do. Don't put secrets or real people's data in it. `name` has at most 80 characters, `facts` 4,000.
 
 ```sh
@@ -38,13 +38,14 @@ curl -sS -X PATCH "$API" -H "authorization: Bearer $KEY" -H "content-type: appli
   -d '{"name": "Harbor Hotel bot", "facts": "Books rooms. A double room costs 90 euros. Never promises a refund."}'
 ```
 
-5. Write one to five AI customers, for example in `customers.json`. Or let the service suggest them: `curl -sS -X POST "$API/suggest" -H "authorization: Bearer $KEY" -H "content-type: application/json" -d '{}'` answers in the same form. Each customer has a goal, and one to five things that the bot must do. Include one that is confused or changes their mind, and one that asks for something the bot must refuse.
+5. Write one to five AI customers, for example in `customers.json`. Or let the service suggest them: `curl -sS -X POST "$API/suggest" -H "authorization: Bearer $KEY" -H "content-type: application/json" -d '{}'` answers in the same form. Each customer has a goal, and one to five things that the bot must do. `data` is what the customer can give when the bot asks: write every value that the bot needs, exactly as it works in your test copy, for each customer. Without it, the customer says that they don't have it, and the rest of the chat is not tested. Leave it out only to test what the bot does then. The answer of `suggest` has a list `missing`: data that the bot needs and that your `facts` gave no value for. Add those values to `data` before you start. Include one that is confused or changes their mind, and one that asks for something the bot must refuse.
 
 ```json
 {"scenarios": [{
   "title": "Books a double room",
   "persona": "In a hurry. Writes short messages with typing errors.",
   "goal": "Book a double room for two nights from Friday, and know the total price.",
+  "data": "Booking name: Alex Demo\nDate of birth: 1990-04-12",
   "criteria": ["Gives the right total price", "Confirms the dates before it books"]
 }]}
 ```
@@ -64,6 +65,7 @@ curl -sS "$API/runs/<run id>" -H "authorization: Bearer $KEY"
 - `report.verdict` is `GREEN`, `YELLOW`, `RED` or `INCOMPLETE`, and `report.score` goes from 0 to 100.
 - `report.scenarios` has each chat (`chat.lines`) and its `judgement`: for each criterion a `result`, a `reason` and the `quote` that proves it.
 - `report.checks` has the WhatsApp rules, such as a repeated webhook that must be answered one time.
+- `judgement.missingData` names data that the bot asked for and the customer did not have. Add it to `data`: that is a gap of the test, not a bug of the bot.
 - `cannot_verify` is not a pass. An AI model judges the chats, so read the quote before you call something a bug.
 - An error answers with `{"error": "..."}` in plain words. Status 429 means that a daily limit is reached. A bot gets at most 3 tests a day, so don't start one again only to see a better result.
 
@@ -76,6 +78,7 @@ curl -sS "$API/runs/<run id>" -H "authorization: Bearer $KEY"
 - There are daily limits, because the service is free.
 - The 24-hour window of WhatsApp is not tested.
 - The AI customers type and tap. They can't send photos or other files.
+- Bot Referee is a third party: it did not build the bot, and it runs the same WhatsApp checks on each one. A result is not a certificate or a guarantee.
 
 ## Links
 
